@@ -432,6 +432,29 @@ export interface JobResult {
   fromFeed?: boolean; // import-url from Discovery: the site kept RecipeHub out, so the feed's copy of the post was read
   trying?: string; // import-url (running): the archive being asked now
   blocked?: { reason: "captcha" | "paywall" | "refused" | "rate-limited" | "unavailable"; by?: string; url: string }; // import-url (failed): why the site kept it from us
+  stage?: ImportStage; // a single import (running, or where it failed): the step it's on
+  found?: ImportFound; // a single import: what's been learned about the recipe so far
+  items?: BatchItem[]; // import-file / import-improve: each recipe and where it is
+}
+
+// The steps of a single import, in order (the import window shows them): open the page, find the
+// recipe in it (or read the text or photo), tidy the ingredients, keep a copy of the photo, save it
+export type ImportStage = "open" | "find" | "tidy" | "photo" | "save";
+export interface ImportFound {
+  source?: string | null; // the site (or the recipe's own source)
+  how?: JobResult["how"];
+  servings?: number | null;
+  minutes?: number | null;
+  ingredients?: number;
+  steps?: number;
+  photo?: boolean;
+}
+// One recipe of a batch. A file: waiting, adding, added, skipped (already there), failed.
+// Improve all: waiting, checking (asking the AI), saving, improved, unchanged, failed, skipped (deleted since).
+export interface BatchItem {
+  title: string;
+  state: "waiting" | "adding" | "added" | "checking" | "saving" | "improved" | "unchanged" | "skipped" | "failed";
+  recipeId?: number;
 }
 
 export const jobs = pgTable(

@@ -40,7 +40,7 @@ describe("blocked", () => {
     const job = await importUrl("https://food.test/r");
     expect(job.status).toBe("failed");
     expect(job.error).toBe("food.test asked for a security check (a CAPTCHA, by Cloudflare), so RecipeHub couldn't read the page.");
-    expect(job.result).toEqual({ blocked: { reason: "captcha", by: "Cloudflare", url: "https://food.test/r" } });
+    expect(job.result).toEqual({ blocked: { reason: "captcha", by: "Cloudflare", url: "https://food.test/r" }, stage: "open" });
     expect((await t.api("GET", "/api/logs?category=import")).body[0]).toMatchObject({ level: "warning", event: "Couldn't import a recipe", detail: job.error });
   });
 
@@ -91,6 +91,6 @@ describe("blocked", () => {
     t.web.pages["https://plain.test/r"] = { body: "<html><body><p>My vacation photos</p></body></html>" };
     const job = await importUrl("https://plain.test/r");
     expect(job.error).toMatch(/AI is off/);
-    expect(job.result).toBeNull();
+    expect(job.result).toEqual({ stage: "find", found: { source: "plain.test" } }); // no blocked: nothing kept it from us
   });
 });

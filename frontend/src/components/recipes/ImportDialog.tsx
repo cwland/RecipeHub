@@ -3,7 +3,10 @@ import { api } from "../../api";
 import { recipesChanged } from "../../recipes";
 import { uploadFile, uploadFiles, useAiStatus } from "../../ai";
 import { Popup } from "../Popup";
-import { startedInBackground } from "../BackgroundPill";
+import { showingInWindow, startedInBackground } from "../BackgroundPill";
+import { ImportSteps } from "./ImportSteps";
+import { BatchRows } from "./BatchRows";
+import { hasSteps } from "./importSteps";
 
 export interface ImportJob {
   id: number;
@@ -30,6 +33,11 @@ export interface ImportJob {
     trying?: string;
     savedCopy?: { from: string; url: string; date?: string };
     savedCopies?: { from: string; outcome: "none" | "captcha" | "failed" | "no-recipe"; link?: string }[];
+    // a single import: the step it's on (or stopped on), and what's been found so far
+    stage?: "open" | "find" | "tidy" | "photo" | "save";
+    found?: { source?: string | null; how?: string; servings?: number | null; minutes?: number | null; ingredients?: number; steps?: number; photo?: boolean };
+    // a file: each recipe and where it is
+    items?: { title: string; state: string; recipeId?: number }[];
   } | null;
   error: string | null;
   createdAt: string;
@@ -187,14 +195,30 @@ export default function ImportDialog({ initial, page, onClose, onImported }: { i
     // One recipe (a link, a photo, or a file of any kind with just one recipe in it): open it, and
     // its AI check runs like after a link. Picked from a file's list: what you chose there happens.
     const one = job?.result?.recipeId ?? (job?.kind === "import-file" && !then && job.result?.recipeIds?.length === 1 ? job.result.recipeIds[0] : null);
-    if (job?.status === "done" && one) {
+    if (job?.status !== "done" || !one) return;
+    // (a moment first, so the steps can be seen to finish)
+    const t = setTimeout(() => {
       importedRef.current?.(one);
       onClose();
       const copy = job.result?.savedCopy; // read from a web archive's copy: the recipe page says so
       const from = copy ? `&copy=${encodeURIComponent(copy.from)}${copy.date ? `&copied=${copy.date}` : ""}` : "";
       window.location.hash = `#/recipes/${one}${job.result?.warnings?.length ? "?imported=warn" : "?imported=1"}${from}`;
-    }
+    }, hasSteps(job.kind) ? 750 : 0);
+    return () => clearTimeout(t);
   }, [job, then, onClose]);
+  // While this window shows an import, the pill at the top leaves it out
+  const following = job && hasSteps(job.kind) ? job.id : null;
+  useEffect(() => {
+    if (following === null) return;
+    showingInWindow(following, true);
+    return () => showingInWindow(following, false);
+  }, [following]);
+  const toBackground = () => {
+    if (!job) return;
+    showingInWindow(job.id, false);
+    startedInBackground(job as never);
+    onClose();
+  };
 
   const start = async (body: object) => {
     setError("");
@@ -353,7 +377,7 @@ export default function ImportDialog({ initial, page, onClose, onImported }: { i
             <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-action border-t-transparent" aria-hidden />
             Uploading {uploading}…
           </p>
-        ) : job?.status === "done" && job.result?.choices && !job.result.chosen ? <PickList choices={job.result.choices} canImprove={ai.enhance} onAccept={(keep, next) => void pick(keep, next)} /> : <Status job={job} error={error} onTab={setTab} canPhoto={ai.photos} onRetry={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, {}).then(setJob)} onForce={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, { force: true }).then(setJob)} onClose={onClose} canReview={ai.enhance && then !== "none"} />}
+        ) : job?.status === "done" && job.result?.choices && !job.result.chosen ? <PickList choices={job.result.choices} canImprove={ai.enhance} onAccept={(keep, next) => void pick(keep, next)} /> : <Status job={job} error={error} onTab={setTab} canPhoto={ai.photos} onRetry={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, {}).then(setJob)} onForce={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, { force: true }).then(setJob)} onClose={onClose} canReview={ai.enhance && then !== "none"} onBackground={toBackground} />}
         </section>
       </div>
     </Popup>
@@ -422,9 +446,19 @@ function ImproveChoice({ job, count, onClose }: { job: ImportJob; count: number;
 }
 
 // canReview: Improve with AI is on, so a file's recipes can be reviewed one by one
-function Status({ job, error, onRetry, onForce, onClose, canReview, onTab, canPhoto }: { job: ImportJob | null; error: string; onRetry: () => void; onForce: () => void; onClose: () => void; canReview?: boolean; onTab?: (t: "text" | "photo") => void; canPhoto?: boolean }) {
+function Status({ job, error, onRetry, onForce, onClose, canReview, onTab, canPhoto, onBackground }: { job: ImportJob | null; error: string; onRetry: () => void; onForce: () => void; onClose: () => void; canReview?: boolean; onTab?: (t: "text" | "photo") => void; canPhoto?: boolean; onBackground?: () => void }) {
   if (error) return <p role="alert" className="mt-4 rounded-lg bg-error-subtle px-4 py-3 text-error">{error}</p>;
   if (!job) return null;
+  // A link, pasted text or a photo: its steps as they happen (and where it stopped, if it did)
+  if (hasSteps(job.kind) && !(job.status === "done" && job.result?.duplicateOf)) {
+    const working = job.status === "queued" || job.status === "running";
+    return (
+      <>
+        <ImportSteps job={job} onBackground={working ? onBackground : undefined} />
+        {job.status === "failed" && (job.result?.blocked ? <Blocked job={job} onRetry={onRetry} onClose={onClose} onTab={onTab} canPhoto={canPhoto} /> : <Failed job={job} onRetry={onRetry} />)}
+      </>
+    );
+  }
   // Blocked, now looking for a saved copy
   if ((job.status === "queued" || job.status === "running") && job.result?.blocked && job.result.trying)
     return (
@@ -434,6 +468,21 @@ function Status({ job, error, onRetry, onForce, onClose, canReview, onTab, canPh
           Couldn't get the recipe from {hostOf(job.result.blocked.url)}: {WHY[job.result.blocked.reason]}. Trying a saved copy on {job.result.trying === "Wayback Machine" ? "the Wayback Machine" : job.result.trying}…
         </span>
       </p>
+    );
+  // A file's recipes being added: one row each
+  if ((job.status === "queued" || job.status === "running") && job.kind === "import-file" && job.result?.items?.length)
+    return (
+      <div className="mt-4 flex flex-col gap-3">
+        <p role="status" className="font-semibold">
+          Adding {job.result.items.length} recipes from {job.source}…
+        </p>
+        <BatchRows kind="file" items={job.result.items} />
+        {onBackground && (
+          <button type="button" onClick={onBackground} className="self-end rounded-lg px-3 py-2 text-sm font-semibold text-link hover:bg-pressed">
+            Keep going in the background
+          </button>
+        )}
+      </div>
     );
   if (job.status === "queued" || job.status === "running")
     return (
@@ -485,16 +534,19 @@ function Status({ job, error, onRetry, onForce, onClose, canReview, onTab, canPh
       </div>
     );
   if (job.status === "failed" && job.result?.blocked) return <Blocked job={job} onRetry={onRetry} onClose={onClose} onTab={onTab} canPhoto={canPhoto} />;
-  if (job.status === "failed")
-    return (
-      <div role="alert" className="mt-4 rounded-lg bg-error-subtle px-4 py-3 text-error">
-        <p>{job.error}</p>
-        <button type="button" onClick={onRetry} className="mt-2 font-semibold underline">
-          Try again
-        </button>
-      </div>
-    );
+  if (job.status === "failed") return <Failed job={job} onRetry={onRetry} />;
   return null;
+}
+
+function Failed({ job, onRetry }: { job: ImportJob; onRetry: () => void }) {
+  return (
+    <div role="alert" className="mt-4 rounded-lg bg-error-subtle px-4 py-3 text-error">
+      <p>{job.error}</p>
+      <button type="button" onClick={onRetry} className="mt-2 font-semibold underline">
+        Try again
+      </button>
+    </div>
+  );
 }
 
 // The site kept the recipe from us, and no saved copy could be read: what you can do instead

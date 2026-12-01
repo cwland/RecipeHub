@@ -11,9 +11,29 @@ type Bg = Omit<ImportJob, "kind" | "result"> & { kind: ImportJob["kind"] | "impo
 const EVENT = "recipehub:background";
 export const startedInBackground = (job: Bg) => window.dispatchEvent(new CustomEvent(EVENT, { detail: job }));
 
+// Imports the import window is showing right now: the pill leaves them to it
+const inWindow = new Set<number>();
+const WINDOW = "recipehub:import-window";
+export const showingInWindow = (id: number, on: boolean) => {
+  if (on) inWindow.add(id);
+  else inWindow.delete(id);
+  window.dispatchEvent(new Event(WINDOW));
+};
+const single = (k: Bg["kind"]) => k === "import-url" || k === "import-text" || k === "import-photo";
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, "");
+  } catch {
+    return u;
+  }
+};
+
 function text(j: Bg, fresh: boolean) {
   const r = j.result ?? {};
   if (j.kind === "import-file") return `Importing ${j.source}…`;
+  if (j.kind === "import-url") return `Importing ${hostOf(j.source)}…`;
+  if (j.kind === "import-photo") return "Reading your photo…";
+  if (j.kind === "import-text") return "Importing your pasted recipe…";
   if (fresh) return "Import started · improving in the background";
   if (j.status === "done" || j.status === "failed") {
     if (j.status === "failed") return "The AI improvements stopped with a problem";
@@ -30,6 +50,12 @@ export function BackgroundPill() {
   // A job just started is held until a check includes it (the server may not have picked it up yet)
   const [pending, setPending] = useState<Bg | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const [, redraw] = useState(0); // the import window took an import, or let it go
+  useEffect(() => {
+    const again = () => redraw((n) => n + 1);
+    window.addEventListener(WINDOW, again);
+    return () => window.removeEventListener(WINDOW, again);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -68,7 +94,7 @@ export function BackgroundPill() {
   }, []);
 
   const all = pending && !jobs.some((x) => x.id === pending.id) ? [pending, ...jobs] : jobs;
-  const shown = all.filter((j) => !dismissed.includes(j.id));
+  const shown = all.filter((j) => !dismissed.includes(j.id) && !(single(j.kind) && inWindow.has(j.id)));
   if (!shown.length) return null;
   const j = shown[0];
   const working = j.status === "queued" || j.status === "running";

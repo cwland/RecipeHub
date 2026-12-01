@@ -1,7 +1,7 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Db } from "../db/index.js";
-import { jobs, recipes, type JobResult } from "../db/schema.js";
+import { jobs, recipes, type BatchItem, type JobResult } from "../db/schema.js";
 import type { AiService } from "./ai.js";
 import { logEvent } from "./appLog.js";
 import { applyEnhancements, type applyInput, type Enhancement, suggestEnhancements } from "./enhance.js";
@@ -43,16 +43,19 @@ export function everyChange(e: Enhancement): ApplyBody {
 
 // ---------- batch: improve every recipe an import brought in ----------
 
-export type BatchResult = Required<Pick<JobResult, "total" | "done" | "improved" | "unchanged" | "failed">> & { stopped?: boolean };
+export type BatchResult = Required<Pick<JobResult, "total" | "done" | "improved" | "unchanged" | "failed">> & { stopped?: boolean; items: BatchItem[] };
 
 export function registerBatchImprove(queue: JobQueue, d: Deps & { ai: AiService; events: EventBus }) {
   queue.handle("import-improve", async (job) => {
     const { recipeIds, name } = job.payload as { recipeIds: number[]; name: string };
-    const result: BatchResult = { total: recipeIds.length, done: 0, improved: 0, unchanged: 0, failed: [] };
+    // One row per recipe for the progress page: where each one is
+    const titles = new Map((recipeIds.length ? await d.db.select({ id: recipes.id, title: recipes.title }).from(recipes).where(inArray(recipes.id, recipeIds)) : []).map((r) => [r.id, r.title]));
+    const items: BatchItem[] = recipeIds.map((id) => ({ title: titles.get(id) ?? "A deleted recipe", state: "waiting", recipeId: id }));
+    const result: BatchResult = { total: recipeIds.length, done: 0, improved: 0, unchanged: 0, failed: [], items };
     // Progress for the page watching it (merged, so a Stop sent meanwhile isn't lost)
     const save = () => d.db.update(jobs).set({ result: sql`coalesce(${jobs.result}, '{}'::jsonb) || ${JSON.stringify(result)}::jsonb` }).where(eq(jobs.id, job.id));
     await save();
-    for (const id of recipeIds) {
+    for (const [i, id] of recipeIds.entries()) {
       const [row] = await d.db.select({ result: jobs.result }).from(jobs).where(eq(jobs.id, job.id));
       if ((row?.result as { stop?: boolean } | null)?.stop) {
         result.stopped = true;
@@ -61,16 +64,25 @@ export function registerBatchImprove(queue: JobQueue, d: Deps & { ai: AiService;
       const [r] = await d.db.select({ title: recipes.title }).from(recipes).where(eq(recipes.id, id));
       if (r) {
         try {
+          items[i].state = "checking";
+          await save();
           const body = everyChange(await suggestEnhancements(d.db, d.ai, id));
           if (Object.keys(body).length) {
+            items[i].state = "saving";
+            await save();
             await saveImprovements(d, id, body, job.createdBy);
             result.improved++;
+            items[i].state = "improved";
             d.events.emit({ topic: "recipes", id, by: null });
-          } else result.unchanged++;
+          } else {
+            result.unchanged++;
+            items[i].state = "unchanged";
+          }
         } catch (e) {
+          items[i].state = "failed";
           result.failed.push({ title: r.title, reason: (e as Error).message.split("\n")[0].slice(0, 300) });
         }
-      }
+      } else items[i].state = "skipped";
       result.done++;
       await save();
     }

@@ -14,6 +14,17 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "1.2.0",
+    date: "2026-11-30",
+    title: "See your imports happen",
+    changed: [
+      "**The import window shows each step.** Instead of a line and a spinner, a link, pasted recipe or photo now shows its steps lighting up as they happen (open the page, find the recipe, tidy the ingredients, save the photo, save), a line saying what it's doing right now, and what it's found so far: the source, how it was read, servings, time, and how many ingredients and steps.",
+      "**If an import stops, you can see where.** The step it stopped on turns red, with the reason and what you can do next.",
+      "**Keep going in the background.** Close the window and the pill at the top follows the import until it's in.",
+      "**Batches get a row per recipe.** Importing a file and Improve all show a ring for how many are finished, and each recipe's own row with a small bar for its steps, where it is, and Open once it's done.",
+    ],
+  },
+  {
     version: "1.1.4",
     date: "2026-11-24",
     title: "Photo for chat recipes",

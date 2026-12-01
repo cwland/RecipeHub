@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { recipesChanged } from "../../recipes";
+import { BatchRows, type BatchItem } from "./BatchRows";
 
 // #/recipes/improving/40: the AI improving every recipe an import brought in, in the background.
 // Checks in every couple of seconds; Stop finishes the recipe being worked on, then ends.
@@ -10,7 +11,7 @@ interface Batch {
   status: "queued" | "running" | "done" | "failed";
   source: string | null;
   error: string | null;
-  result: { total?: number; done?: number; improved?: number; unchanged?: number; failed?: { title: string; reason: string }[]; stopped?: boolean; stop?: boolean } | null;
+  result: { total?: number; done?: number; improved?: number; unchanged?: number; failed?: { title: string; reason: string }[]; stopped?: boolean; stop?: boolean; items?: BatchItem[] } | null;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -80,9 +81,15 @@ export default function BatchProgress({ job }: { job: number }) {
           ) : (
             <>
               <p className="font-semibold">{done < total ? `Improving ${done + 1} of ${total}…` : "Finishing…"}</p>
-              <div role="progressbar" aria-label="Recipes improved" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} className="mt-2 h-2 overflow-hidden rounded-full bg-pressed">
-                <div className="h-full bg-action transition-all" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
-              </div>
+              {r.items?.length ? (
+                <div className="mt-3">
+                  <BatchRows kind="improve" items={r.items} />
+                </div>
+              ) : (
+                <div role="progressbar" aria-label="Recipes improved" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} className="mt-2 h-2 overflow-hidden rounded-full bg-pressed">
+                  <div className="h-full bg-action transition-all" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
+                </div>
+              )}
               <p className="mt-2 text-sm text-subtle">
                 {improved} improved · {unchanged} needed no changes · {failed.length} couldn't be improved
               </p>
@@ -118,6 +125,11 @@ export default function BatchProgress({ job }: { job: number }) {
               </ul>
             </>
           )}
+          {r.items?.length ? (
+            <div className="mt-3">
+              <BatchRows kind="improve" items={r.items} />
+            </div>
+          ) : null}
           <p className="mt-2 text-sm">Each recipe's original is kept as v1 in its Version history.</p>
           <a href="#/recipes" className="mt-2 inline-block font-semibold text-link hover:underline">
             See your recipes

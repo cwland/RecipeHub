@@ -1,7 +1,7 @@
 import { asc, eq, ilike, sql } from "drizzle-orm";
 import { readRecipeFile, type FileRecipe, type ReadResult } from "./fileImport.js";
 import type { Db } from "../db/index.js";
-import { categories, discoveryItems, jobs, recipeUser, recipes, type JobResult } from "../db/schema.js";
+import { categories, discoveryItems, jobs, recipeUser, recipes, type BatchItem, type ImportFound, type ImportStage, type JobResult } from "../db/schema.js";
 import type { AiService } from "./ai.js";
 import { logEvent } from "./appLog.js";
 import { fetchUrl, type FetchOptions } from "./fetchPage.js";
@@ -42,12 +42,37 @@ export async function findDuplicate(db: Db, url: string) {
   return rows.find((r) => r.sourceUrl && normalizeUrl(r.sourceUrl) === want)?.id ?? null;
 }
 
+// Progress for the import window, merged into what the job has said so far (the step it's on, what
+// it found, a batch's rows). It stays there if the import fails, so the window can show where.
+// drop: keys that no longer apply (e.g. "trying" once every saved copy has been tried)
+export const progress = (db: Db, jobId: number, patch: Partial<JobResult>, drop: (keyof JobResult)[] = []) =>
+  db
+    .update(jobs)
+    .set({ result: sql`(coalesce(${jobs.result}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb) - ${`{${drop.join(",")}}`}::text[]` })
+    .where(eq(jobs.id, jobId));
+
+const hostName = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+};
+
+// What the window says was found in a recipe that's been read
+function foundIn(r: ImportedRecipe, how: JobResult["how"], source: string | null): ImportFound {
+  const minutes = r.totalMinutes ?? (r.prepMinutes || r.cookMinutes ? (r.prepMinutes ?? 0) + (r.cookMinutes ?? 0) : null);
+  return { source, how, servings: r.servings ?? null, minutes, ingredients: r.ingredients.filter((l) => l.trim()).length, steps: r.steps.filter((x) => typeof x === "string").length, photo: !!r.imageUrl };
+}
+
 // fromApp: a collection from your own recipe app, so its categories are yours (made if new) and its notes come too
-async function store(d: Deps, r: ImportedRecipe & { notes?: string | null }, job: JobRow, how: JobResult["how"], fromApp = false): Promise<JobResult> {
+// step: tell the import window (a single import) which step it's on
+async function store(d: Deps, r: ImportedRecipe & { notes?: string | null }, job: JobRow, how: JobResult["how"], fromApp = false, step?: (s: ImportStage) => Promise<unknown>): Promise<JobResult> {
   const warnings: string[] = [];
   let imageUrl = r.imageUrl ?? null;
   // Keep a copy of the picture here, so it stays even if the site changes or goes away
   if (imageUrl && /^https?:/i.test(imageUrl)) {
+    await step?.("photo");
     try {
       imageUrl = await d.photos.download(imageUrl, d.fetchOptions);
     } catch (e) {
@@ -73,6 +98,7 @@ async function store(d: Deps, r: ImportedRecipe & { notes?: string | null }, job
     nutrition: r.nutrition ?? null,
     ...(fromApp && r.notes ? { notes: r.notes.slice(0, 20000) } : {}),
   });
+  await step?.("save");
   const recipeId = await saveRecipe(d.db, null, input, job.createdBy);
   await firstVersion(d.db, recipeId, "import", job.createdBy);
   // Nutrition (Auto nutrition): not for every recipe in a whole file, only one at a time.
@@ -146,7 +172,8 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
   // archive is tried next, unless that's switched off in Settings › Recipes.
   queue.handle("import-url", async (job) => {
     const { url, force, html: sent, feedCopy, discoveryItemId, preview } = job.payload as { url: string; force?: boolean; html?: string; feedCopy?: string; discoveryItemId?: number; preview?: { recipe: ImportedRecipe; how: JobResult["how"] | null; fromFeed: boolean; savedCopy?: JobResult["savedCopy"] } };
-    const remember = (result: JobResult) => d.db.update(jobs).set({ result }).where(eq(jobs.id, job.id));
+    const remember = (result: JobResult) => progress(d.db, job.id, result);
+    const step = (stage: ImportStage) => progress(d.db, job.id, { stage });
     // From Discovery: the post remembers the recipe it became (or the one already saved)
     const linked = async (result: JobResult) => {
       const recipeId = result.recipeId ?? result.duplicateOf;
@@ -159,6 +186,7 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
         if (dup) return linked(await alreadySaved(d, url, dup));
       }
       let read: Read | undefined;
+      await step("open");
       // From Discovery, the recipe as it was shown: saved as is (no reading the page again)
       if (preview) read = { r: preview.recipe, how: preview.how === "schema.org" || preview.how === "ai" || preview.how === "text" ? preview.how : "schema.org", info: pageInfo("", url), sourceUrl: preview.recipe.sourceUrl ?? url, fromFeed: preview.fromFeed || undefined, savedCopy: preview.savedCopy };
       else try {
@@ -168,6 +196,7 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
         const html = page.body.toString("utf8");
         const info = pageInfo(html, page.url);
         const sourceUrl = info.canonical && new URL(info.canonical).hostname === new URL(page.url).hostname ? info.canonical : page.url;
+        await progress(d.db, job.id, { stage: "find", found: { source: info.siteName ?? hostName(page.url) } });
         if (!force && sourceUrl !== url) {
           const dup = await findDuplicate(d.db, sourceUrl);
           if (dup) return linked(await alreadySaved(d, url, dup));
@@ -194,7 +223,7 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
             const canonical = found.recipe.info.canonical;
             read = { ...found.recipe, sourceUrl: canonical && /^https?:/.test(canonical) && new URL(canonical).hostname === original ? canonical : url, savedCopy: { from: found.copy.from, url: found.copy.url, ...(found.copy.date ? { date: found.copy.date } : {}) }, why: e.message };
           } else {
-            await remember({ blocked, savedCopies: tried });
+            await progress(d.db, job.id, { blocked, savedCopies: tried }, ["trying"]);
             why = `${e.message} ${copiesMessage(tried)}`;
             copyError = new CopyError(why, e);
           }
@@ -210,7 +239,11 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
         }
       }
       const { r, how, info, sourceUrl, savedCopy } = read;
-      const result = await store(d, { ...r, imageUrl: r.imageUrl ?? info.image, sourceUrl, sourceName: info.siteName ?? (savedCopy ? new URL(url).hostname.replace(/^www\./, "") : preview ? r.sourceName : undefined) }, job, how);
+      const sourceName = info.siteName ?? (savedCopy ? new URL(url).hostname.replace(/^www\./, "") : preview ? r.sourceName : undefined);
+      const found = foundIn({ ...r, imageUrl: r.imageUrl ?? info.image }, how, sourceName ?? hostName(url));
+      await progress(d.db, job.id, { stage: "tidy", found });
+      const result = await store(d, { ...r, imageUrl: r.imageUrl ?? info.image, sourceUrl, sourceName }, job, how, false, step);
+      result.found = found;
       if (savedCopy) result.savedCopy = savedCopy;
       if (read.fromFeed) result.fromFeed = true;
       if (sent) {
@@ -231,10 +264,15 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
   // Pasted text: read directly when it has Ingredients / Instructions headings, otherwise with AI
   queue.handle("import-text", async (job) => {
     const { text } = job.payload as { text: string };
+    const step = (stage: ImportStage) => progress(d.db, job.id, { stage });
     try {
+      await step("find");
       const plainRead = recipeFromText(text);
       const r = plainRead ?? (await recipeWithAi(d.ai, text));
-      const result = await store(d, r, job, plainRead ? "text" : "ai");
+      const found = foundIn(r, plainRead ? "text" : "ai", r.sourceName ?? null);
+      await progress(d.db, job.id, { stage: "tidy", found });
+      const result = await store(d, r, job, plainRead ? "text" : "ai", false, step);
+      result.found = found;
       await logEvent(d.db, { category: "import", level: "info", source: "Pasted text", event: `Imported "${result.title}"${plainRead ? "" : " with AI"}` });
       return improveAfter(queue, job, result, d);
     } catch (e) {
@@ -248,11 +286,17 @@ export function registerImportJobs(queue: JobQueue, d: Deps) {
 export function registerPhotoImport(queue: JobQueue, d: Deps) {
   queue.handle("import-photo", async (job) => {
     const { files } = job.payload as { files: string[] };
+    const step = (stage: ImportStage) => progress(d.db, job.id, { stage });
     try {
+      await step("find");
       const buffers = await Promise.all(files.map((f) => d.photos.readIncoming(f)));
       const r = await recipeFromPhotos(d.ai, buffers.map((b) => ({ mime: "image/jpeg", base64: b.toString("base64") })));
+      const found = foundIn({ ...r, imageUrl: r.dishPhoto ? "photo" : null }, "photo", r.sourceName ?? null);
+      await progress(d.db, job.id, { stage: "tidy", found });
+      if (r.dishPhoto) await step("photo");
       const imageUrl = r.dishPhoto ? await d.photos.save(buffers[r.dishPhoto - 1]) : null;
-      const result = await store(d, { ...r, imageUrl, sourceName: r.sourceName ?? null }, job, "photo");
+      const result = await store(d, { ...r, imageUrl, sourceName: r.sourceName ?? null }, job, "photo", false, step);
+      result.found = found;
       await d.photos.removeIncoming(files);
       await logEvent(d.db, { category: "import", level: "info", source: "Photo", event: `Read "${result.title}" from ${files.length === 1 ? "a photo" : `${files.length} photos`}` });
       return result;
@@ -307,16 +351,25 @@ export function registerFileImport(queue: JobQueue, d: Deps) {
       const recipeIds: number[] = [];
       let imported = 0;
       let skipped = 0;
-      for (const r of found) {
+      // One row per recipe for the window (saved as each one is done)
+      const items: BatchItem[] = found.map((r) => ({ title: r.title.slice(0, 300), state: "waiting" }));
+      await progress(d.db, job.id, { items });
+      for (const [i, r] of found.entries()) {
         try {
+          items[i].state = "adding";
+          if (found.length <= 300 || i % 10 === 0) await progress(d.db, job.id, { items });
           if (await sameRecipe(d.db, r)) {
             skipped++;
+            items[i].state = "skipped";
             continue;
           }
           const imageUrl = r.photo ? await d.photos.save(r.photo).catch(() => null) : r.imageUrl;
           // (one recipe from a PDF is treated like a single import: offered the AI check, nutrition after)
           const result = await store(d, { ...r, imageUrl: imageUrl ?? null }, job, pdf && found.length === 1 ? "pdf" : "file", !pdf);
-          if (result.recipeId) recipeIds.push(result.recipeId);
+          if (result.recipeId) {
+            recipeIds.push(result.recipeId);
+            items[i] = { ...items[i], state: "added", recipeId: result.recipeId };
+          }
           if (r.rating && job.createdBy && result.recipeId)
             await d.db
               .insert(recipeUser)
@@ -324,6 +377,7 @@ export function registerFileImport(queue: JobQueue, d: Deps) {
               .onConflictDoUpdate({ target: [recipeUser.recipeId, recipeUser.userId], set: { rating: r.rating } });
           imported++;
         } catch (e) {
+          items[i].state = "failed";
           problems.push({ name: r.title, reason: (e as Error).message.split("\n")[0].slice(0, 200) });
         }
       }
@@ -331,7 +385,7 @@ export function registerFileImport(queue: JobQueue, d: Deps) {
       await logEvent(d.db, { category: "import", level: problems.length ? "warning" : "info", source: name.slice(0, 200), event: `Imported ${imported} recipe${imported === 1 ? "" : "s"} from ${format}`, detail: [skipped && `${skipped} already saved`, problems.length && `${problems.length} couldn't be used`].filter(Boolean).join(", ") || undefined });
       // Improve all automatically (chosen with the pick list): the AI batch starts now, in the background
       const improving = (job.payload as { improve?: boolean }).improve && recipeIds.length ? (await queue.enqueue("import-improve", { importId: job.id, recipeIds, name }, job.createdBy)).id : undefined;
-      return { format, imported, skipped, recipeIds, problems: problems.slice(0, 200), ...(improving ? { improving } : {}) };
+      return { format, imported, skipped, recipeIds, items, problems: problems.slice(0, 200), ...(improving ? { improving } : {}) };
     } catch (e) {
       await logEvent(d.db, { category: "import", level: "warning", source: name.slice(0, 200), event: "Couldn't import a recipe file", detail: (e as Error).message });
       throw e;

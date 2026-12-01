@@ -92,6 +92,7 @@ describe("a saved copy when the site blocks the import", () => {
         { from: "Wayback Machine", outcome: "none" },
         { from: "archive.ph", outcome: "captcha", link: "https://archive.ph/newest/https://food.test/pork" },
       ],
+      stage: "open", // where it stopped, for the import window's steps
     });
     expect(t.web.calls.some((c) => c.includes("archive.today"))).toBe(false);
   });
@@ -131,7 +132,7 @@ describe("a saved copy when the site blocks the import", () => {
     const job = await importUrl("https://food.test/pork");
     expect(job.error).toBe("food.test turned the request away (403). Some sites block apps.");
     expect(t.web.calls.some((c) => c.includes("archive"))).toBe(false);
-    expect(job.result).toEqual({ blocked: { reason: "refused", url: "https://food.test/pork" } });
+    expect(job.result).toEqual({ blocked: { reason: "refused", url: "https://food.test/pork" }, stage: "open" });
   });
 
   it("the switch is on by default and logged when flipped", async () => {
