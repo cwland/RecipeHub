@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, getToken } from "../../api";
 import { Popup } from "../Popup";
-import { Check, ChevronRight, EditIcon } from "../Icons";
+import { EditIcon } from "../Icons";
 import { stepLabel, type Enhancement, type Nutrition, type Recipe } from "../../recipes";
 import { ServingsChooser } from "./NutritionCard";
+import { AiCheckSteps, type CheckStage } from "./AiCheckSteps";
 
 // One line of the progress list from the server
 type Skip = { id: string; name: string };
-type Progress = { text: string; waiting?: boolean; at: number; detail?: string; skip?: Skip };
-type StepEvent = { text: string; waiting?: boolean; skip?: Skip };
+type Progress = { text: string; stage?: CheckStage; waiting?: boolean; at: number; detail?: string; words?: number; skip?: Skip };
+type StepEvent = { text: string; stage?: CheckStage; waiting?: boolean; skip?: Skip };
+type StatusEvent = { text: string; stage?: CheckStage; words?: number };
 
 // Ask for the check with progress: the server sends one JSON object per line as it works
 // ({"type":"step",...}, then {"type":"result",...} or {"type":"error",...}). A plain JSON reply works too.
-async function checkRecipe(id: number, on: { step: (p: StepEvent) => void; status: (text: string) => void }, o: { skip: string[]; signal: AbortSignal }): Promise<Enhancement> {
+async function checkRecipe(id: number, on: { step: (p: StepEvent) => void; status: (s: StatusEvent) => void }, o: { skip: string[]; signal: AbortSignal }): Promise<Enhancement> {
   const token = getToken();
   let res: Response;
   try {
@@ -38,83 +40,13 @@ async function checkRecipe(id: number, on: { step: (p: StepEvent) => void; statu
       buf = buf.slice(nl + 1);
       if (!line) continue;
       const o = JSON.parse(line);
-      if (o.type === "step") on.step({ text: o.text, waiting: o.waiting, skip: o.skip });
-      else if (o.type === "status") on.status(o.text);
+      if (o.type === "step") on.step({ text: o.text, stage: o.stage, waiting: o.waiting, skip: o.skip });
+      else if (o.type === "status") on.status({ text: o.text, stage: o.stage, words: o.words });
       else if (o.type === "result") return o.enhancement as Enhancement;
       else if (o.type === "error") throw new ApiError(o.status ?? 500, o.error ?? "The AI check failed");
     }
     if (done) throw new ApiError(0, "The connection closed before the AI finished. Try again.");
   }
-}
-
-// What the AI was asked to look for (shown in turn while it works; these are its instructions, not progress)
-const ASKED = [
-  "look for missing times, temperatures and doneness cues",
-  "expand brief steps into full instructions",
-  "check that the steps use every ingredient",
-  "find ingredients the steps use but the list leaves out",
-  "check doneness temperatures are food-safe",
-  "estimate nutrition per serving",
-  "match your categories and suggest tags",
-];
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-
-// collapsed: the check is done and the suggestions are showing; a > opens the list again
-function ProgressList({ lines, working, onSkip, collapsed }: { lines: Progress[]; working: boolean; onSkip: (s: Skip) => void; collapsed?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [now, setNow] = useState(Date.now());
-  const [tip, setTip] = useState(0);
-  useEffect(() => {
-    if (!working) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    const r = setInterval(() => setTip((i) => (i + 1) % ASKED.length), 3500);
-    return () => (clearInterval(t), clearInterval(r));
-  }, [working]);
-  if (collapsed && !open)
-    return (
-      <button type="button" aria-expanded={false} onClick={() => setOpen(true)} className="flex items-center gap-1.5 self-start rounded-lg px-1 py-1 text-sm font-semibold text-subtle hover:text-ink">
-        <ChevronRight className="size-4" /> What the AI did ({lines.length} steps)
-      </button>
-    );
-  return (
-    <div className="rounded-xl bg-page p-4">
-      {collapsed && (
-        <button type="button" aria-expanded={true} onClick={() => setOpen(false)} className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-subtle hover:text-ink">
-          <ChevronRight className="size-4 rotate-90" /> What the AI did ({lines.length} steps)
-        </button>
-      )}
-      <ul role="log" aria-label="AI check progress" className="space-y-1.5 text-sm">
-        {lines.map((l, i) => {
-          const active = working && i === lines.length - 1;
-          const next = lines[i + 1];
-          // a finished wait: "Asked Home AI (qwen3-vl:32b)", took 0:42
-          const text = !active && l.waiting ? l.text.replace(/^Asking (.*)…$/, "Asked $1") : l.text;
-          return (
-            <li key={i} className="flex items-start gap-2">
-              {active ? <span className="mt-1 size-3 shrink-0 animate-spin rounded-full border-2 border-action border-t-transparent" aria-hidden /> : <Check className="mt-0.5 size-4 shrink-0 text-action" />}
-              <span className={active ? "font-semibold" : "text-subtle"}>
-                {text}
-                {active && l.detail && <span className="block text-xs font-normal text-muted">{l.detail}</span>}
-              </span>
-              {active && l.waiting && <span className="ml-auto tabular-nums text-muted">{clock(Math.max(0, Math.floor((now - l.at) / 1000)))}</span>}
-              {!active && l.waiting && next && <span className="ml-auto tabular-nums text-muted">took {clock(Math.max(0, Math.round((next.at - l.at) / 1000)))}</span>}
-              {active && l.skip && (
-                <button type="button" onClick={() => onSkip(l.skip!)} className="shrink-0 rounded-md border border-line bg-container px-2 py-0.5 text-xs font-semibold hover:bg-pressed">
-                  Skip {l.skip.name}
-                </button>
-              )}
-            </li>
-          );
-        })}
-        {working && !lines.length && <li className="text-subtle">Starting the check…</li>}
-      </ul>
-      {working && (
-        <p className="mt-3 border-t border-line pt-3 text-sm text-muted">
-          The AI was asked to {ASKED[tip]}. A full check usually takes 10 seconds to a couple of minutes on a home AI.
-        </p>
-      )}
-    </div>
-  );
 }
 
 type Key = "steps" | "ingredients" | "nutrition" | "organize";
@@ -321,7 +253,7 @@ export default function EnhanceWizard({ recipe, onClose, onApplied, onFinished, 
           step: (p) =>
             mineRun === run.current &&
             setLines((ls) => (skip.length && /^Reading “/.test(p.text) && ls.some((l) => /^Reading “/.test(l.text)) ? ls : [...ls, { ...p, at: Date.now() }])),
-          status: (text) => mineRun === run.current && setLines((ls) => (ls.length ? [...ls.slice(0, -1), { ...ls[ls.length - 1], detail: text }] : ls)),
+          status: (st) => mineRun === run.current && setLines((ls) => (ls.length ? [...ls.slice(0, -1), { ...ls[ls.length - 1], detail: st.text, ...(st.words !== undefined && { words: st.words }) }] : ls)),
         },
         { skip, signal: stop.signal }
       )
@@ -344,7 +276,7 @@ export default function EnhanceWizard({ recipe, onClose, onApplied, onFinished, 
   const skipped = useRef<string[]>([]);
   const skipService = (s: Skip) => {
     skipped.current = [...skipped.current, s.id];
-    setLines((ls) => [...ls.map((l) => ({ ...l, skip: undefined, detail: undefined })), { text: `Skipped ${s.name}`, at: Date.now() }]);
+    setLines((ls) => [...ls.map((l) => ({ ...l, skip: undefined, detail: undefined, words: undefined })), { text: `Skipped ${s.name}`, stage: "ask", at: Date.now() }]);
     check(skipped.current);
   };
   // closing the window stops the request (the AI server stops working on it too)
@@ -684,8 +616,9 @@ export default function EnhanceWizard({ recipe, onClose, onApplied, onFinished, 
             />
           </section>
         )}
-        {details}
-        {!needServings && (lines.length > 0 || (!e && !error)) && <ProgressList lines={lines} working={!e && !error} onSkip={skipService} collapsed={!!e} />}
+        {/* while the AI checks: its steps (the servings and the rest show with the suggestions) */}
+        {(e || error) && details}
+        {!needServings && !e && !error && <AiCheckSteps lines={lines} onSkip={skipService} />}
         {error && (
           <div role="alert" className="rounded-xl bg-error-subtle p-4">
             <p>{error}</p>

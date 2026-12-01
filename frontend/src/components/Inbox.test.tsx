@@ -66,7 +66,7 @@ describe("the inbox drawer", () => {
     render(<InboxDrawer onClose={() => {}} />);
     const card = (await screen.findAllByRole("listitem"))[0];
     await u.click(within(card).getByRole("button", { name: "Import" }));
-    expect(await screen.findByRole("dialog", { name: "Add a recipe" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Importing your recipe" })).toBeInTheDocument(); // (a link starts straight away)
     await waitFor(() => expect(s.writes().find((w) => w.path === "/api/recipes/import")?.body).toEqual({ url: "https://www.example.com/pork-roast" }));
     await waitFor(() => expect(s.writes().find((w) => w.method === "PATCH")).toMatchObject({ path: "/api/inbox/1", body: { status: "PROCESSED", recipeId: 7 } }), { timeout: 4000 });
     await waitFor(() => expect(window.location.hash).toBe("#/recipes/7?imported=1"));

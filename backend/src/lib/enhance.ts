@@ -86,14 +86,18 @@ function section<T>(current: T, suggested: T | null, changes: string[], same: (a
 // A line for the wizard's progress list; "waiting": the step still going (the wizard shows a timer)
 // "status": an update to the line still going ("Home AI is writing… 420 words"), not a new line.
 // "skip": this service can be skipped (there's another to ask after it).
-export type EnhanceStep = { text: string; waiting?: boolean; status?: boolean; skip?: { id: string; name: string } };
+// stage: which step of the check this belongs to (the wizard shows the steps, not every line):
+// read the recipe, ask the AI, check its answer, work out nutrition, done (what it found).
+// words: how much the AI has written so far.
+export type EnhanceStage = "read" | "ask" | "check" | "nutrition" | "done";
+export type EnhanceStep = { text: string; stage: EnhanceStage; waiting?: boolean; status?: boolean; words?: number; skip?: { id: string; name: string } };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export async function suggestEnhancements(db: Db, ai: AiService, recipeId: number, onStep: (s: EnhanceStep) => void = () => {}, o: { skip?: string[]; signal?: AbortSignal } = {}): Promise<Enhancement> {
   await requireEnhance(db, ai);
   const r = await loadRecipe(db, recipeId, null);
   const stepCount = r.steps.filter((x) => !x.section).length;
-  onStep({ text: `Reading “${r.title}”: ${plural(r.ingredients.filter((i) => !i.section).length, "ingredient")}, ${plural(stepCount, "step")}` });
+  onStep({ stage: "read", text: `Reading “${r.title}”: ${plural(r.ingredients.filter((i) => !i.section).length, "ingredient")}, ${plural(stepCount, "step")}` });
   const household = (await db.select({ name: categories.name }).from(categories).orderBy(asc(categories.sortOrder), asc(categories.name))).map((c) => c.name);
   const known = (
     await db.select({ name: tags.name, n: count() }).from(tags).innerJoin(recipeTags, eq(recipeTags.tagId, tags.id)).groupBy(tags.name).orderBy(desc(count()), asc(tags.name)).limit(200)
@@ -115,15 +119,15 @@ export async function suggestEnhancements(db: Db, ai: AiService, recipeId: numbe
   ].join("\n\n");
 
   const onProgress = (p: AiProgress) => {
-    if (p.kind === "asking") onStep({ text: `Asking ${p.service} (${p.model})…`, waiting: true, ...(p.next && { skip: { id: p.serviceId, name: p.service } }) });
-    else if (p.kind === "thinking") onStep({ text: `${p.service} is thinking…`, status: true });
-    else if (p.kind === "writing") onStep({ text: `${p.service} is writing… ${plural(p.words, "word")}`, status: true });
-    else onStep({ text: `${p.from} didn't answer (${p.reason.replace(/^The AI service /, "it ").replace(/\.$/, "")}). Asking ${p.to}…` });
+    if (p.kind === "asking") onStep({ stage: "ask", text: `Asking ${p.service} (${p.model})…`, waiting: true, ...(p.next && { skip: { id: p.serviceId, name: p.service } }) });
+    else if (p.kind === "thinking") onStep({ stage: "ask", text: `${p.service} is thinking…`, status: true });
+    else if (p.kind === "writing") onStep({ stage: "ask", text: `${p.service} is writing… ${plural(p.words, "word")}`, status: true, words: p.words });
+    else onStep({ stage: "ask", text: `${p.from} didn't answer (${p.reason.replace(/^The AI service /, "it ").replace(/\.$/, "")}). Asking ${p.to}…` });
   };
   // Read as it's written: up to 3 minutes to start (loading, thinking), then only a quiet minute
   // ends it, so a slow home model that keeps writing finishes
   const { json, service } = await ai.ask("recipe", SYSTEM, user, { maxTokens: 8000, minWaitSec: 180, onProgress, stream: true, signal: o.signal, skip: o.skip });
-  onStep({ text: `Answer received from ${service.name}` });
+  onStep({ stage: "check", text: `Answer received from ${service.name}` });
   // Readable JSON but none of the parts ({"error": ...}, {}): not "the recipe looks good"
   if (!["steps", "ingredients", "categories", "tags"].some((k) => json[k] != null)) {
     await logEvent(db, { category: "ai", level: "warning", source: service.name, event: `${service.name} sent no suggestions for “${r.title}”`, detail: `It said: ${JSON.stringify(json).slice(0, 600)}` });
@@ -149,13 +153,13 @@ export async function suggestEnhancements(db: Db, ai: AiService, recipeId: numbe
   const sameIngredients = !sIngredients || sIngredients.join("\n") === ingredients.join("\n");
   const alreadyWorkedOut = !!r.nutrition?.perIngredient?.length && !r.nutrition.outdated && sameIngredients;
   if (!alreadyWorkedOut && forNutrition.some((i) => !i.section && i.raw.trim())) {
-    onStep({ text: "Working out nutrition from each ingredient…", waiting: true });
+    onStep({ stage: "nutrition", text: "Working out nutrition from each ingredient…", waiting: true });
     try {
       sNutrition = await estimateNutrition(ai, { title: r.title, servings: r.servings ?? null, yieldText: r.yieldText, ingredients: forNutrition }, { skip: o.skip, signal: o.signal });
       const was = r.nutrition?.calories;
       nutritionChanges.push(`Worked out from each ingredient: about ${Math.round(sNutrition.calories!)} kcal per serving${was != null ? ` (was ${Math.round(was)})` : ""}.`);
     } catch (e) {
-      onStep({ text: `Nutrition couldn't be worked out: ${(e as Error).message}` });
+      onStep({ stage: "nutrition", text: `Nutrition couldn't be worked out: ${(e as Error).message}` });
       await logEvent(db, { category: "ai", level: "warning", source: "Improve with AI", event: `Nutrition couldn't be worked out for “${r.title}”`, detail: (e as Error).message });
     }
   }
@@ -181,7 +185,7 @@ export async function suggestEnhancements(db: Db, ai: AiService, recipeId: numbe
       ? { categories: categoriesOut, newCategories, tags: tagsOut, changes: organizeChanges, changed: true }
       : { categories: cats, newCategories: [], tags: r.tags, changes: [], changed: false },
   };
-  for (const text of summary(out, steps, ingredients, cats, r.tags)) onStep({ text });
+  for (const text of summary(out, steps, ingredients, cats, r.tags)) onStep({ stage: "done", text });
   return out;
 }
 

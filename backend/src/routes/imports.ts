@@ -111,6 +111,31 @@ export default async function importRoutes(app: FastifyInstance) {
     return reply.status(202).send(jobView(batch));
   });
 
+  // Several links (or photos, or pasted recipes) imported at once, each its own import: once they're
+  // in, put together as one finished import holding their recipes, so they can be reviewed one by
+  // one (#/recipes/review/<id>) or improved all at once (/improve) like a file's recipes. Ones that
+  // failed or were already saved bring nothing.
+  app.post("/api/imports/together", async (req) => {
+    const { jobs: ids } = z.object({ jobs: z.array(z.number().int().positive()).max(20) }).parse(req.body ?? {});
+    if (!ids.length) throw new HttpError(400, "Say which imports to put together");
+    const found = await Promise.all(ids.map((id) => queue.get(id)));
+    const recipeIds: number[] = [];
+    let links = 0;
+    for (const job of found) {
+      if (!job || !["import-url", "import-text", "import-photo"].includes(job.kind)) throw notFound("Import");
+      if (job.status === "queued" || job.status === "running") throw new HttpError(409, "Those imports haven't all finished yet");
+      if (job.kind === "import-url") links++;
+      if (job.status === "done" && job.result?.recipeId) recipeIds.push(job.result.recipeId);
+    }
+    const n = found.length;
+    const name = links === n ? `${n} link${n === 1 ? "" : "s"}` : `${n} import${n === 1 ? "" : "s"}`;
+    const [row] = await db
+      .insert(jobs)
+      .values({ kind: "import-group", payload: { name, jobs: ids }, status: "done", result: { recipeIds, imported: recipeIds.length }, createdBy: userOf(req), finishedAt: new Date() })
+      .returning();
+    return jobView(row);
+  });
+
   // Stop a batch improve after the recipe it's working on
   app.post("/api/imports/:id/stop", async (req) => {
     const { id } = idParam.parse(req.params);

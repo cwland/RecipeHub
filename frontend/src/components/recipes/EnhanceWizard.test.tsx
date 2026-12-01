@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import EnhanceWizard from "./EnhanceWizard";
 import { fakeServer, ndjsonStream, recipeJson } from "../../test/fakeServer";
@@ -187,30 +187,32 @@ describe("Improve with AI, one part at a time", () => {
 });
 
 describe("AI check progress and fuller instructions", () => {
-  it("shows what the AI is doing as it happens, then the suggestions", async () => {
+  it("shows the steps of the check as they happen (no service names or timers), then the suggestions", async () => {
     const live = ndjsonStream();
     const { server } = open({ "POST /api/recipes/7/enhance": () => live.response });
-    live.push({ type: "step", text: "Reading “Weeknight Chili”: 2 ingredients, 2 steps" });
-    live.push({ type: "step", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
-    const log = await screen.findByRole("log", { name: "AI check progress" });
-    await within(log).findByText("Asking Home AI (qwen3-vl:32b)…");
-    expect(within(log).getByText("Reading “Weeknight Chili”: 2 ingredients, 2 steps")).toBeInTheDocument();
-    expect(within(log).getByText("0:00")).toBeInTheDocument(); // the timer on the line still going
-    expect(screen.getByText(/The AI was asked to/)).toBeInTheDocument();
+    live.push({ type: "step", stage: "read", text: "Reading “Weeknight Chili”: 2 ingredients, 2 steps" });
+    live.push({ type: "step", stage: "ask", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
+    const steps = await screen.findByRole("list", { name: "AI check steps" });
+    await waitFor(() => expect(within(steps).getByText("Ask your AI").closest("li")).toHaveAttribute("aria-current", "step"));
+    expect(within(steps).getByText("Read the recipe").closest("li")).toHaveAttribute("data-state", "done");
+    expect(screen.getByRole("status", { name: "Now" })).toHaveTextContent("Your AI is reading the recipe");
+    expect(screen.queryByText(/Home AI/)).toBeNull();
+    expect(screen.queryByText(/\d:\d\d/)).toBeNull();
     expect(server.sent.find((s) => s.path === "/api/recipes/7/enhance")!.headers.accept).toMatch(/application\/x-ndjson/);
-    live.push({ type: "step", text: "Answer received from Home AI" });
-    live.push({ type: "step", text: "Instructions: 1 step filled in or fixed" });
+    live.push({ type: "step", stage: "check", text: "Answer received from Home AI" });
+    live.push({ type: "step", stage: "done", text: "Instructions: 1 step filled in or fixed" });
     live.push({ type: "result", enhancement: suggestion() });
     live.end();
     expect(await screen.findByRole("region", { name: "Ingredients" })).toBeInTheDocument();
-    // done: the list folds away behind a ">", and opens again on click
-    expect(screen.queryByRole("log", { name: "AI check progress" })).toBeNull();
-    await userEvent.setup().click(screen.getByRole("button", { name: /What the AI did/ }));
-    const done = within(screen.getByRole("log", { name: "AI check progress" }));
-    expect(done.getByText("Instructions: 1 step filled in or fixed")).toBeInTheDocument();
-    expect(done.getByText("Asked Home AI (qwen3-vl:32b)")).toBeInTheDocument(); // finished: past tense, with how long it took
-    expect(done.getByText(/^took \d+:\d\d$/)).toBeInTheDocument();
-    expect(screen.queryByText(/The AI was asked to/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "AI check steps" })).toBeNull();
+  });
+
+  it("an older server without stages still shows the right step", async () => {
+    const live = ndjsonStream();
+    open({ "POST /api/recipes/7/enhance": () => live.response });
+    live.push({ type: "step", text: "Working out nutrition from each ingredient…", waiting: true });
+    const steps = await screen.findByRole("list", { name: "AI check steps" });
+    await waitFor(() => expect(within(steps).getByText("Nutrition").closest("li")).toHaveAttribute("aria-current", "step"), { timeout: 3000 });
   });
 
   it("says when brief steps were expanded, with each step's label in bold", async () => {
@@ -225,52 +227,59 @@ describe("AI check progress and fuller instructions", () => {
   it("a failure in the middle shows the reason; a refusal (AI Enhance off) has no Try again", async () => {
     const live = ndjsonStream();
     open({ "POST /api/recipes/7/enhance": () => live.response });
-    live.push({ type: "step", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
+    live.push({ type: "step", stage: "ask", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
     live.push({ type: "error", status: 409, error: "AI Enhance is turned off. Turn it on in Settings › AI." });
     live.end();
     expect(await screen.findByText(/AI Enhance is turned off/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
+
+  it("while the AI checks, the servings box waits; it shows with the suggestions", async () => {
+    const live = ndjsonStream();
+    open({ "POST /api/recipes/7/enhance": () => live.response });
+    live.push({ type: "step", stage: "ask", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
+    await screen.findByRole("list", { name: "AI check steps" });
+    expect(screen.queryByRole("group", { name: "Recipe details" })).toBeNull();
+    live.push({ type: "result", enhancement: suggestion() });
+    live.end();
+    expect(await screen.findByRole("group", { name: "Recipe details" })).toBeInTheDocument();
+  });
 });
 
 describe("a slow AI service", () => {
-  it("shows the AI thinking, then writing with a word count, on the line still going", async () => {
+  it("shows the AI thinking, then writing with how much it's written", async () => {
     const live = ndjsonStream();
     open({ "POST /api/recipes/7/enhance": () => live.response });
-    live.push({ type: "step", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
-    live.push({ type: "status", text: "Home AI is thinking…" });
-    const log = await screen.findByRole("log", { name: "AI check progress" });
-    expect(await within(log).findByText("Home AI is thinking…")).toBeInTheDocument();
-    live.push({ type: "status", text: "Home AI is writing… 42 words" });
-    expect(await within(log).findByText("Home AI is writing… 42 words")).toBeInTheDocument();
-    expect(within(log).queryByText("Home AI is thinking…")).toBeNull(); // replaced, not added
+    live.push({ type: "step", stage: "ask", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
+    live.push({ type: "status", stage: "ask", text: "Home AI is thinking…" });
+    const now = await screen.findByRole("status", { name: "Now" });
+    await waitFor(() => expect(now).toHaveTextContent("Your AI is thinking"));
+    live.push({ type: "status", stage: "ask", text: "Home AI is writing… 42 words", words: 42 });
+    await waitFor(() => expect(now).toHaveTextContent("Your AI is writing"));
+    expect(now).toHaveTextContent("42 words written so far");
   });
 
-  it("Skip stops waiting for that service and asks the next one", async () => {
+  it("Try your backup AI stops waiting for that service and asks the next one", async () => {
     const u = userEvent.setup();
     const live = ndjsonStream();
     const { server } = open({
       "POST /api/recipes/7/enhance": (_b: unknown, path: string) => (path.includes("skip=home") ? suggestion() : live.response),
     });
-    live.push({ type: "step", text: "Reading “Weeknight Chili”: 2 ingredients, 2 steps" });
-    live.push({ type: "step", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true, skip: { id: "home", name: "Home AI" } });
-    await u.click(await screen.findByRole("button", { name: "Skip Home AI" }));
+    live.push({ type: "step", stage: "read", text: "Reading “Weeknight Chili”: 2 ingredients, 2 steps" });
+    live.push({ type: "step", stage: "ask", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true, skip: { id: "home", name: "Home AI" } });
+    await u.click(await screen.findByRole("button", { name: "Try your backup AI" }));
     expect(await screen.findByRole("region", { name: "Ingredients" })).toBeInTheDocument();
     const calls = server.sent.filter((s) => s.path.startsWith("/api/recipes/7/enhance"));
     expect(calls.map((c) => c.path)).toEqual(["/api/recipes/7/enhance", "/api/recipes/7/enhance?skip=home"]);
     expect(calls[0].signal?.aborted).toBe(true); // the first request was stopped
-    await u.click(screen.getByRole("button", { name: /What the AI did/ }));
-    const log = within(screen.getByRole("log", { name: "AI check progress" }));
-    expect(log.getByText("Skipped Home AI")).toBeInTheDocument();
-    expect(log.getAllByText(/^Reading/)).toHaveLength(1);
   });
 
-  it("no Skip button when there's no other service to ask", async () => {
+  it("no backup link when there's no other service to ask", async () => {
     const live = ndjsonStream();
     open({ "POST /api/recipes/7/enhance": () => live.response });
-    live.push({ type: "step", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
-    await screen.findByText("Asking Home AI (qwen3-vl:32b)…");
-    expect(screen.queryByRole("button", { name: /^Skip/ })).toBeNull();
+    live.push({ type: "step", stage: "ask", text: "Asking Home AI (qwen3-vl:32b)…", waiting: true });
+    await screen.findByRole("list", { name: "AI check steps" });
+    expect(screen.queryByRole("button", { name: "Try your backup AI" })).toBeNull();
   });
 });
 
@@ -370,7 +379,7 @@ describe("A recipe with no servings: asked first, before the AI check", () => {
     render(<EnhanceWizard recipe={noServings} onClose={() => {}} onApplied={() => {}} onChanged={onChanged} />);
     const ask = await screen.findByRole("region", { name: "How many servings?" });
     expect(server.sent.some((s) => s.path.startsWith("/api/recipes/7/enhance"))).toBe(false);
-    expect(screen.queryByRole("log", { name: "AI check progress" })).toBeNull(); // (nothing's being checked yet)
+    expect(screen.queryByRole("list", { name: "AI check steps" })).toBeNull(); // (nothing's being checked yet)
     await u.click(await within(ask).findByRole("radio", { name: /16 servings|2 cups.*2 tbsp/ }));
     await u.click(within(ask).getByRole("button", { name: "Save and continue" }));
     await screen.findByRole("region", { name: "Ingredients" }, { timeout: 3000 });

@@ -100,7 +100,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     out.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-cache", "x-accel-buffering": "no" });
     const send = (o: object) => !out.destroyed && out.write(JSON.stringify(o) + "\n");
     try {
-      const enhancement = await asHttp(() => suggestEnhancements(db, ai, id, (s) => send(s.status ? { type: "status", text: s.text } : { type: "step", ...s }), { skip, signal: stop.signal }));
+      const enhancement = await asHttp(() => suggestEnhancements(db, ai, id, (s) => send(s.status ? { type: "status", text: s.text, stage: s.stage, ...(s.words !== undefined && { words: s.words }) } : { type: "step", ...s }), { skip, signal: stop.signal }));
       send({ type: "result", enhancement });
     } catch (e) {
       const status = (e as { statusCode?: number }).statusCode ?? 500;

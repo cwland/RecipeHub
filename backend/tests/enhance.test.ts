@@ -330,6 +330,15 @@ describe("live progress and fuller instructions", () => {
     expect(last.enhancement.steps.suggested).toEqual(full.steps);
   });
 
+  it("each progress line says which step of the check it belongs to, in order", async () => {
+    await aiOn();
+    const r = await chili();
+    t.ai.respond = (_u: string, body: any) => reply(String(body.messages[0].content).startsWith("You estimate nutrition") ? { ingredients: [{ line: "1 lb chicken breast", calories: 1200 }, { line: "1 onion, diced", calories: 80 }] } : full);
+    const steps = (await stream(r.id)).filter((l) => l.type === "step");
+    const order = steps.map((l) => l.stage).filter((s, i, a) => s !== a[i - 1]);
+    expect(order).toEqual(["read", "ask", "check", "nutrition", "done"]);
+  });
+
   it("shows when one AI service doesn't answer and the next one is asked", async () => {
     await t.api("PUT", "/api/settings/ai", {
       maxPerRun: 50,

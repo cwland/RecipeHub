@@ -43,6 +43,14 @@ describe("adding a recipe by hand", () => {
     window.location.hash = "";
   });
 
+  it("Type it in from the add-a-recipe window: the name is already filled in", async () => {
+    window.location.hash = "#/recipes/new?title=" + encodeURIComponent("Pot Roast");
+    fakeServer({ ...lists });
+    render(<RecipeEditor />);
+    expect(await screen.findByLabelText("Name")).toHaveValue("Pot Roast");
+    window.location.hash = "";
+  });
+
   it("pressing Enter in the Name box doesn't save a half-typed recipe", async () => {
     const server = fakeServer({ ...lists, "POST /api/recipes": created });
     const u = userEvent.setup();

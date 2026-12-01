@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { BookmarkCheck, Check, Globe, ImageDown, ListChecks, ScanSearch, X, type LucideIcon } from "lucide-react";
 import type { ImportJob } from "./ImportDialog";
 import { factsFor, stepsFor, type Stage, type StepState } from "./importSteps";
@@ -59,6 +59,49 @@ const CIRCLE: Record<StepState, string> = {
   failed: "border-error bg-error-subtle text-error",
 };
 
+// The steps in a row, joined by a line that fills as they're done (an import, or the AI check)
+export function StepTrack({ label, steps, fill }: { label: string; steps: { key: string; label: string; state: StepState; Icon: LucideIcon }[]; fill: number }) {
+  return (
+    <div className="relative">
+      <div aria-hidden className="absolute top-6 h-1 rounded-full bg-line" style={{ left: `${50 / steps.length}%`, right: `${50 / steps.length}%` }}>
+        <div className="h-1 rounded-full bg-action transition-[width] duration-500 ease-out" style={{ width: `${fill}%` }} />
+      </div>
+      <ol aria-label={label} className="relative grid" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+        {steps.map((s) => {
+          const st = s.state;
+          const Icon = st === "done" ? Check : st === "failed" ? X : s.Icon;
+          return (
+            <li key={s.key} data-state={st} aria-current={st === "active" ? "step" : undefined} className="flex flex-col items-center gap-2 px-1 text-center">
+              <span className={`flex size-12 items-center justify-center rounded-full border-2 transition-colors duration-300 ${CIRCLE[st]}`}>
+                <Icon className="size-5" strokeWidth={st === "done" ? 2.6 : 1.9} aria-hidden />
+              </span>
+              <span className={`text-xs font-semibold leading-tight sm:text-sm ${st === "todo" ? "text-muted" : st === "failed" ? "text-error" : "text-ink"}`}>{s.label}</span>
+              <span className="sr-only">{st === "done" ? "done" : st === "active" ? "in progress" : st === "failed" ? "stopped here" : "to come"}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <style>{"@keyframes importPulse{0%{box-shadow:0 0 0 0 rgb(242 162 12 / .45)}100%{box-shadow:0 0 0 12px rgb(242 162 12 / 0)}}"}</style>
+    </div>
+  );
+}
+
+// What's going on now, in a sentence or two (role status, so screen readers hear it)
+export function NowPanel({ Icon, title, text, finished, children }: { Icon: LucideIcon; title: string; text: string; finished?: boolean; children?: ReactNode }) {
+  return (
+    <div role="status" aria-label="Now" aria-live="polite" className="flex items-start gap-4 rounded-xl border border-line bg-container p-4">
+      <span className={`flex size-11 shrink-0 items-center justify-center rounded-xl ${finished ? "bg-success-subtle text-action" : "bg-pressed text-action"}`}>
+        <Icon className="size-5" strokeWidth={1.9} aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-semibold">{title}</span>
+        <span className="mt-0.5 block text-sm text-subtle">{text}</span>
+        {children}
+      </span>
+    </div>
+  );
+}
+
 export function ImportSteps({ job, onBackground }: { job: ImportJob; onBackground?: () => void }) {
   const steps = stepsFor(job);
   const finished = job.status === "done";
@@ -74,43 +117,13 @@ export function ImportSteps({ job, onBackground }: { job: ImportJob; onBackgroun
 
   return (
     <div className="mt-5 flex flex-col gap-5">
-      <style>{"@keyframes importPulse{0%{box-shadow:0 0 0 0 rgb(242 162 12 / .45)}100%{box-shadow:0 0 0 12px rgb(242 162 12 / 0)}}"}</style>
       <p className="text-xs font-semibold uppercase tracking-wider text-muted">
         {job.kind === "import-url" ? `Importing from ${hostOf(job.source)}` : job.kind === "import-photo" ? "Importing from your photo" : "Importing your pasted recipe"}
       </p>
 
-      <div className="relative">
-        <div aria-hidden className="absolute top-6 h-1 rounded-full bg-line" style={{ left: `${50 / steps.length}%`, right: `${50 / steps.length}%` }}>
-          <div className="h-1 rounded-full bg-action transition-[width] duration-500 ease-out" style={{ width: `${fill}%` }} />
-        </div>
-        <ol aria-label="Import steps" className="relative grid" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-          {steps.map((s, i) => {
-            const st = state(i);
-            const Icon = st === "done" ? Check : st === "failed" ? X : ICONS[s.key];
-            return (
-              <li key={s.key} data-state={st} aria-current={st === "active" ? "step" : undefined} className="flex flex-col items-center gap-2 px-1 text-center">
-                <span className={`flex size-12 items-center justify-center rounded-full border-2 transition-colors duration-300 ${CIRCLE[st]}`}>
-                  <Icon className="size-5" strokeWidth={st === "done" ? 2.6 : 1.9} aria-hidden />
-                </span>
-                <span className={`text-xs font-semibold leading-tight sm:text-sm ${st === "todo" ? "text-muted" : st === "failed" ? "text-error" : "text-ink"}`}>{s.label}</span>
-                <span className="sr-only">{st === "done" ? "done" : st === "active" ? "in progress" : st === "failed" ? "stopped here" : "to come"}</span>
-              </li>
-            );
-          })}
-        </ol>
-      </div>
+      <StepTrack label="Import steps" steps={steps.map((s, i) => ({ key: s.key, label: s.label, state: state(i), Icon: ICONS[s.key] }))} fill={fill} />
 
-      {!failed && (
-        <div role="status" aria-label="Now" aria-live="polite" className="flex items-start gap-4 rounded-xl border border-line bg-container p-4">
-          <span className={`flex size-11 shrink-0 items-center justify-center rounded-xl ${finished ? "bg-success-subtle text-action" : "bg-pressed text-action"}`}>
-            <NowIcon className="size-5" strokeWidth={1.9} aria-hidden />
-          </span>
-          <span>
-            <span className="block font-semibold">{title}</span>
-            <span className="mt-0.5 block text-sm text-subtle">{text}</span>
-          </span>
-        </div>
-      )}
+      {!failed && <NowPanel Icon={NowIcon} title={title} text={text} finished={finished && shown >= steps.length} />}
 
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-muted">Found so far</p>

@@ -20,7 +20,7 @@ describe("importing a file from another app", () => {
     const onClose = vi.fn();
     const u = userEvent.setup();
     render(<ImportDialog onClose={onClose} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     const file = new File([new Uint8Array([80, 75, 3, 4])], "My Recipes.paprikarecipes");
     await u.upload(screen.getByLabelText("Recipe file"), file);
     await u.click(screen.getByRole("button", { name: "Import" }));
@@ -44,7 +44,7 @@ describe("importing a file from another app", () => {
     window.addEventListener("recipehub:recipes-changed", changed);
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "chili.paprikarecipe"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     await screen.findByRole("status", { name: "Import finished" }, { timeout: 4000 });
@@ -75,7 +75,7 @@ describe("PDFs", () => {
     fakeServer(routes());
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     expect(screen.getByLabelText("Recipe file")).toHaveAttribute("accept", expect.stringContaining(".pdf"));
     expect(screen.getAllByText(/PDF/).length).toBeGreaterThan(0);
   });
@@ -84,7 +84,7 @@ describe("PDFs", () => {
     const server = fakeServer(routes({ "GET /api/imports/31": () => job({ status: "running" }) }));
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(await screen.findByRole("tab", { name: "From a photo" }));
+    await u.click(await screen.findByRole("tab", { name: "Photo" }));
     expect(screen.getByLabelText("Recipe photos")).toHaveAttribute("accept", expect.stringContaining("application/pdf"));
     await u.upload(screen.getByLabelText("Recipe photos"), new File([new Uint8Array([37, 80, 68, 70])], "card.pdf", { type: "application/pdf" }));
     await u.click(screen.getByRole("button", { name: "Import" }));
@@ -96,7 +96,7 @@ describe("PDFs", () => {
     fakeServer(routes({ "GET /api/imports/31": () => job({ status: "done", result: { format: "PDF", imported: 1, skipped: 0, recipeIds: [5], problems: [] } }) }));
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([37, 80, 68, 70])], "chili.pdf", { type: "application/pdf" }));
     await u.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(window.location.hash).toBe("#/recipes/5?imported=1"), { timeout: 4000 });
@@ -108,7 +108,7 @@ describe("PDFs", () => {
     fakeServer(routes({ "GET /api/imports/31": () => job({ status: "done", result: { format: "Paprika", imported: 1, skipped: 0, recipeIds: [5], problems: [] } }) }));
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "Chili.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(window.location.hash).toBe("#/recipes/5?imported=1"), { timeout: 4000 });
@@ -119,7 +119,7 @@ describe("PDFs", () => {
     fakeServer(routes({ "GET /api/imports/31": () => job({ status: "done", result: { format: "Paprika", imported: 0, skipped: 1, recipeIds: [], problems: [] } }) }));
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "Chili.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     await screen.findByRole("status", { name: "Import finished" }, { timeout: 4000 });
@@ -140,7 +140,7 @@ describe("after importing many recipes", () => {
   const run = async () => {
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "My Recipes.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     return screen.findByRole("status", { name: "Import finished" }, { timeout: 4000 });
@@ -163,7 +163,7 @@ describe("after importing many recipes", () => {
     const onClose = vi.fn();
     const u = userEvent.setup();
     render(<ImportDialog onClose={onClose} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "My Recipes.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     const status = await screen.findByRole("status", { name: "Import finished" }, { timeout: 4000 });
@@ -226,14 +226,14 @@ describe("a link the site blocks", () => {
     expect(within(box).getByRole("link", { name: "Blank recipe" })).toHaveAttribute("href", `#/recipes/new?source=${encodeURIComponent(URL_)}`);
     expect(within(box).queryByRole("button", { name: "Try again" })).toBeNull(); // a refusal won't change by itself
     await u.click(within(box).getByRole("button", { name: "Paste the recipe" }));
-    expect(screen.getByRole("tab", { name: "Paste the recipe" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Paste text" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("From a photo (a screenshot) is offered when your AI reads photos", async () => {
     const u = await run(() => linkJob({ status: "failed", error: "Blocked.", result: { blocked: { reason: "paywall", url: URL_ }, savedCopies: [] } }));
     const box = await screen.findByRole("alert", { name: "Couldn't import" }, { timeout: 4000 });
     await u.click(within(box).getByRole("button", { name: "From a photo" }));
-    expect(screen.getByRole("tab", { name: "From a photo" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Photo" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("too many requests or the site down: Try again is offered", async () => {
@@ -263,7 +263,7 @@ describe("picking which recipes to import from a file", () => {
   const run = async () => {
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "My Recipes.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     return { u, list: await screen.findByRole("group", { name: "Recipes in the file" }, { timeout: 4000 }) };
@@ -298,7 +298,7 @@ describe("picking which recipes to import from a file", () => {
     window.addEventListener("recipehub:background", listen);
     const u = userEvent.setup();
     render(<ImportDialog onClose={onClose} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "My Recipes.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     await screen.findByRole("group", { name: "Recipes in the file" }, { timeout: 4000 });

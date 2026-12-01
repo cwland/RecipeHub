@@ -54,6 +54,7 @@ const labelText = "text-sm font-semibold text-subtle";
 const card = "rounded-2xl bg-container p-5 sm:p-6";
 
 // A new recipe from a blocked import (#/recipes/new?source=<link>): the link is filled in
+// Typed in from the add-a-recipe window (#/recipes/new?title=<name>): the name is filled in
 // A new recipe written by recipe chat (#/recipes/new?draft=chat): filled in from the draft the chat left
 const startingForm = (): Form => {
   const q = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
@@ -62,7 +63,8 @@ const startingForm = (): Form => {
     if (d) return d;
   }
   const source = q.get("source");
-  return source && /^https?:\/\//.test(source) ? { ...empty, sourceUrl: source } : empty;
+  const title = (q.get("title") ?? "").slice(0, 300); // Type it in, from the add-a-recipe window
+  return { ...empty, title, ...(source && /^https?:\/\//.test(source) ? { sourceUrl: source } : {}) };
 };
 function takeChatDraft(): Form | null {
   try {

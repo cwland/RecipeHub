@@ -14,6 +14,20 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: "1.3.0",
+    date: "2026-12-01",
+    title: "A friendlier Add a recipe",
+    added: [
+      "**Several links at once.** Paste a handful of links (or press + Add another link) and Import them together. Each gets its own row with a dot for every step, and when they're all in you can review each with AI or improve them all at once.",
+      "**Type it in with a name.** The Type it in tile asks what the recipe's called and opens a blank recipe with that name.",
+    ],
+    changed: [
+      "**Pick how the recipe's coming in.** The tabs are now five big tiles: Link, Paste text, Photo, File and Type it in. Each opens just what it needs, and a link is recognised as you paste it.",
+      "**After Import, the window shows only the import.** No leftover form: what you're importing at the top, then its steps. If it stops, Change what you're importing takes you back with everything still filled in.",
+      "**Improve with AI looks the same as an import.** Its steps light up (read the recipe, ask your AI, check the answer, nutrition, ready to review) instead of a list of lines and timers. A slow AI can be passed over with Try your backup AI, and the servings box waits until the suggestions are in.",
+    ],
+  },
+  {
     version: "1.2.0",
     date: "2026-11-30",
     title: "See your imports happen",

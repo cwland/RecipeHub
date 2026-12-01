@@ -7,6 +7,8 @@ import { showingInWindow, startedInBackground } from "../BackgroundPill";
 import { ImportSteps } from "./ImportSteps";
 import { BatchRows } from "./BatchRows";
 import { hasSteps } from "./importSteps";
+import { ManyImports } from "./ManyImports";
+import { ArrowRight, Camera, Check, ClipboardList, FileText, Link2, PenLine, Upload, X, type LucideIcon } from "lucide-react";
 
 export interface ImportJob {
   id: number;
@@ -114,6 +116,18 @@ function PickList({ choices, canImprove, onAccept }: { choices: { n: number; tit
 
 // "Check this out https://site.com/recipe" (shared from a phone) -> the link
 export const firstLink = (s: string) => s.match(/https?:\/\/[^\s"'<>]+/)?.[0] ?? null;
+// Every link in what was pasted (several can be pasted at once, a line or a space apart), up to 20
+export const allLinksIn = (s: string) => [...new Set(s.match(/https?:\/\/[^\s"'<>]+/g) ?? [])].slice(0, 20);
+
+type Tab = "link" | "text" | "photo" | "file" | "type";
+// The tiles to pick how a recipe is coming in
+const TILES: { key: Tab; name: string; hint: string; Icon: LucideIcon; tint: string; ink: string; ai?: boolean }[] = [
+  { key: "link", name: "Link", hint: "A recipe site, blog or video", Icon: Link2, tint: "#e3f6ea", ink: "#11853f" },
+  { key: "text", name: "Paste text", hint: "From an email, note or message", Icon: ClipboardList, tint: "#fff1d6", ink: "#8a5a00" },
+  { key: "photo", name: "Photo", hint: "Cookbook page, card or handwriting", Icon: Camera, tint: "#fde2df", ink: "#b2362f", ai: true },
+  { key: "file", name: "File", hint: "Paprika export or a PDF cookbook", Icon: FileText, tint: "#e1ecf7", ink: "#2f5f80" },
+  { key: "type", name: "Type it in", hint: "Start from a blank recipe", Icon: PenLine, tint: "#ece6f5", ink: "#6a4c93" },
+];
 
 // Add a recipe from a link or pasted text. The import runs on the server; this shows its progress
 // and opens the recipe when it's in.
@@ -121,7 +135,11 @@ export const firstLink = (s: string) => s.match(/https?:\/\/[^\s"'<>]+/)?.[0] ??
 // onImported: the recipe is in (the inbox marks its item done)
 export default function ImportDialog({ initial, page, onClose, onImported }: { initial?: string; page?: { url: string; html: string }; onClose: () => void; onImported?: (recipeId: number) => void }) {
   const startLink = page ? null : initial ? firstLink(initial) : null;
-  const [tab, setTab] = useState<"link" | "text" | "photo" | "file">(initial && !startLink ? "text" : "link");
+  const [tab, setTab] = useState<Tab>(initial && !startLink ? "text" : "link");
+  const [links, setLinks] = useState<string[]>([]); // several links: the ones added so far (the box holds the next)
+  const [many, setMany] = useState<ImportJob[] | null>(null); // several links importing, one row each
+  const [starting, setStarting] = useState(false);
+  const [title, setTitle] = useState(""); // Type it in
   const ai = useAiStatus();
   const [files, setFiles] = useState<File[]>([]);
   const [recipeFile, setRecipeFile] = useState<File | null>(null);
@@ -246,7 +264,23 @@ export default function ImportDialog({ initial, page, onClose, onImported }: { i
       setUploading(null);
       return;
     }
-    if (tab !== "photo") return void start(tab === "link" ? { url: url.trim() } : { text });
+    // Several links: each its own import, started in turn (one that won't start gets a row saying why)
+    if (tab === "link" && allLinks.length > 1) {
+      setError("");
+      setStarting(true);
+      const started: ImportJob[] = [];
+      for (const [i, u] of allLinks.entries()) {
+        try {
+          started.push(followable(await api<ImportJob>("POST", "/api/recipes/import", { url: u })));
+        } catch (err) {
+          started.push({ id: -1 - i, kind: "import-url", status: "failed", source: u, result: null, error: (err as Error).message, createdAt: "" });
+        }
+      }
+      setStarting(false);
+      setMany(started);
+      return;
+    }
+    if (tab !== "photo") return void start(tab === "link" ? { url: allLinks[0] } : { text });
     setError("");
     setJob(null);
     setUploading(files.length === 1 ? files[0].name : `${files.length} photos`);
@@ -265,122 +299,296 @@ export default function ImportDialog({ initial, page, onClose, onImported }: { i
     }
   }, [startLink, page]);
 
-  const busy = !!uploading || (!!job && (job.status === "queued" || job.status === "running"));
-  const tabClass = (on: boolean) => `-mb-px flex-1 border-b-[3px] px-4 py-2.5 text-sm font-semibold ${on ? "border-primary text-ink" : "border-transparent text-subtle hover:text-ink"}`;
+  const busy = !!uploading || (!!job && (job.status === "queued" || job.status === "running")) || starting;
+  const allLinks = [...links, ...(url.trim() ? [url.trim()] : [])];
+  const ready = tab === "link" ? allLinks.length > 0 : tab === "photo" ? files.length > 0 : tab === "file" ? !!recipeFile : tab === "text" ? text.trim().length >= 20 : false;
+  // Once Import is pressed, the window shows only the import
+  const importing = !!uploading || !!job || !!many;
+  const back = () => {
+    setJob(null);
+    setError("");
+    setThen(null);
+  };
+  const heading = many ? `Importing ${many.length} recipes` : importing ? ((job?.kind ?? (tab === "file" ? "import-file" : "")) === "import-file" ? "Importing from a file" : "Importing your recipe") : "Add a recipe";
+  const canGoBack = !!job && (job.status === "failed" || (job.status === "done" && !!job.result?.duplicateOf));
+  const linkHost = (() => {
+    const u = url.trim();
+    return /^https?:\/\/\S+$/i.test(u) ? hostOf(u) : null;
+  })();
+  const headed = /ingredients/i.test(text) && /(instructions|directions|method|steps)/i.test(text);
 
   return (
-    <Popup title="Add a recipe" onClose={onClose} wide>
+    <Popup title={heading} onClose={onClose} wide>
       <div className="p-5 sm:p-6">
-        <div role="tablist" className="flex border-b border-line">
-          <button type="button" role="tab" aria-selected={tab === "link"} onClick={() => setTab("link")} className={tabClass(tab === "link")}>
-            From a link
-          </button>
-          <button type="button" role="tab" aria-selected={tab === "text"} onClick={() => setTab("text")} className={tabClass(tab === "text")}>
-            Paste the recipe
-          </button>
-          <button type="button" role="tab" aria-selected={tab === "file"} onClick={() => setTab("file")} className={tabClass(tab === "file")}>
-            From a file
-          </button>
-          {ai.photos && (
-            <button type="button" role="tab" aria-selected={tab === "photo"} onClick={() => setTab("photo")} className={tabClass(tab === "photo")}>
-              From a photo
-            </button>
-          )}
-        </div>
-
-        <form onSubmit={submit} className="mt-5">
-          {tab === "file" ? (
-            <>
-              <p className="text-sm font-semibold text-subtle">A collection exported from another recipe app, or a PDF (one recipe or a whole cookbook)</p>
-              <label key="file-drop" className="mt-2 flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-strong bg-page px-4 py-8 text-center hover:border-action">
-                <span className="font-semibold">{recipeFile ? recipeFile.name : "Choose the export file"}</span>
-                <span className="text-sm text-subtle">{recipeFile ? `${Math.max(1, Math.round(recipeFile.size / 1024))} KB` : "Paprika (.paprikarecipes) or PDF"}</span>
-                <input key="recipe-file" type="file" accept=".paprikarecipes,.paprikarecipe,.pdf,application/pdf" className="sr-only" aria-label="Recipe file" onClick={(e) => (e.currentTarget.value = "")} onChange={(e) => setRecipeFile(e.target.files?.[0] ?? null)} />
-              </label>
-              <p className="mt-2 text-sm text-subtle">
-                In Paprika: select the recipes (or all), then File › Export, and choose Paprika Recipe Format. Photos, categories, ratings and notes come too. A PDF is read by your AI service, scanned pages included. Recipes you already have are skipped.
-              </p>
-            </>
-          ) : tab === "photo" ? (
-            <>
-              <p className="text-sm font-semibold text-subtle">A recipe card, a cookbook page or a screenshot (up to 4 photos of one recipe, in order), or a PDF</p>
-              <label key="photo-drop" className="mt-2 flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-strong bg-page px-4 py-8 text-center hover:border-action">
-                <span className="font-semibold">{files.length ? `${files.length} ${files.some((f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name)) ? "file" : "photo"}${files.length === 1 ? "" : "s"} chosen` : "Take a photo or choose some"}</span>
-                <span className="text-sm text-subtle">{files.length ? files.map((f) => f.name).join(", ") : "Handwriting is fine. Good light and a straight-on shot read best."}</span>
-                <input
-                  key="recipe-photos"
-                  type="file"
-                  onClick={(e) => (e.currentTarget.value = "")}
-                  accept="image/*,application/pdf"
-                  multiple
-                  className="sr-only"
-                  aria-label="Recipe photos"
-                  onChange={(e) => setFiles([...(e.target.files ?? [])].slice(0, 4))}
+        {many ? (
+          <ManyImports start={many} canImprove={ai.enhance} onClose={onClose} />
+        ) : importing ? (
+          <>
+            <Source job={job} tab={tab} url={url} text={text} files={files} file={recipeFile} />
+            <section ref={progress} aria-label="Import progress" aria-live="polite">
+              {uploading ? (
+                <p role="status" className="mt-5 flex items-center gap-3 rounded-xl border border-line px-4 py-4">
+                  <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-action border-t-transparent" aria-hidden />
+                  Uploading {uploading}…
+                </p>
+              ) : job?.status === "done" && job.result?.choices && !job.result.chosen ? (
+                <PickList choices={job.result.choices} canImprove={ai.enhance} onAccept={(keep, next) => void pick(keep, next)} />
+              ) : (
+                <Status
+                  job={job}
+                  error={error}
+                  onTab={(t) => (back(), setTab(t))}
+                  canPhoto={ai.photos}
+                  onRetry={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, {}).then(setJob)}
+                  onForce={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, { force: true }).then(setJob)}
+                  onClose={onClose}
+                  canReview={ai.enhance && then !== "none"}
+                  onBackground={toBackground}
                 />
-              </label>
-              <p className="mt-2 text-sm text-subtle">Read by your AI service. If one of the photos shows the finished dish, it becomes the recipe's picture.</p>
-            </>
-          ) : tab === "link" ? (
-            <>
-              <label htmlFor="import-url" className="text-sm font-semibold text-subtle">
-                Recipe page, blog post or video
-              </label>
-              <input
-                id="import-url"
-                autoFocus
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                onPaste={(e) => {
-                  const link = firstLink(e.clipboardData.getData("text"));
-                  if (link) {
-                    e.preventDefault();
-                    setUrl(link);
-                  }
-                }}
-                inputMode="url"
-                placeholder="https://www.seriouseats.com/…"
-                className="mt-1 w-full rounded-lg border border-line bg-page px-3 py-3 text-lg outline-none focus:border-action focus:ring-2 focus:ring-action/15"
-              />
-              <p className="mt-2 text-sm text-subtle">Most recipe sites import as they are. Other pages, and TikTok, Instagram or YouTube videos, are read by your AI service (Settings › AI).</p>
-            </>
-          ) : (
-            <>
-              <label htmlFor="import-text" className="text-sm font-semibold text-subtle">
-                The whole recipe: name, ingredients and steps
-              </label>
-              <textarea
-                id="import-text"
-                autoFocus
-                rows={10}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={"Grandma's Pancakes\nServes 4\n\nIngredients\n1 1/2 cups flour\n2 eggs\n\nInstructions\nWhisk everything.\nCook on a hot griddle."}
-                className="mt-1 w-full rounded-lg border border-line bg-page px-3 py-2 text-sm leading-relaxed outline-none focus:border-action focus:ring-2 focus:ring-action/15"
-              />
-              <p className="mt-2 text-sm text-subtle">With “Ingredients” and “Instructions” headings it's read straight away; anything else goes to your AI service.</p>
-            </>
-          )}
+              )}
+            </section>
+            {canGoBack && (
+              <button type="button" onClick={back} className="mt-4 rounded-lg border border-strong px-4 py-2.5 font-semibold hover:bg-pressed">
+                Change what you're importing
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <p className="text-lg font-bold">Where's the recipe coming from?</p>
+            <p className="text-sm text-subtle">Pick one. RecipeHub reads it, tidies it up and saves it for you.</p>
+            <div role="tablist" aria-label="Where's the recipe coming from?" className={`mt-4 grid grid-cols-2 gap-2.5 sm:gap-3 ${ai.photos ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
+              {TILES.filter((t) => t.key !== "photo" || ai.photos).map((t, i, all) => {
+                const on = tab === t.key;
+                const Icon = t.Icon;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    aria-labelledby={`tile-${t.key}`}
+                    aria-describedby={`tile-${t.key}-hint`}
+                    onClick={() => setTab(t.key)}
+                    className={`relative flex items-center gap-3 rounded-2xl border-2 px-3 py-2.5 text-left transition-colors sm:flex-col sm:gap-1.5 sm:px-2 sm:pb-3 sm:pt-4 sm:text-center ${all.length % 2 && i === all.length - 1 ? "col-span-2 sm:col-span-1" : ""} ${on ? "border-action bg-pressed" : "border-line bg-container hover:border-strong"}`}
+                  >
+                    {on && (
+                      <span aria-hidden className="absolute -top-2.5 right-3 flex size-5 items-center justify-center rounded-full bg-action text-white sm:left-1/2 sm:right-auto sm:-translate-x-1/2">
+                        <Check className="size-3" strokeWidth={3.2} />
+                      </span>
+                    )}
+                    {t.ai && (
+                      <span aria-hidden className="absolute bottom-2 right-2 rounded-full bg-pressed px-1.5 text-[10.5px] font-bold text-link sm:bottom-auto sm:top-2">
+                        AI
+                      </span>
+                    )}
+                    <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-xl sm:size-12" style={{ background: t.tint, color: t.ink }}>
+                      <Icon className="size-5 sm:size-6" strokeWidth={1.9} />
+                    </span>
+                    <span id={`tile-${t.key}`} data-name className="font-bold">
+                      {t.name}
+                    </span>
+                    <span id={`tile-${t.key}-hint`} className="hidden text-xs leading-snug text-muted sm:block">
+                      {t.hint}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={busy || (tab === "link" ? !url.trim() : tab === "photo" ? !files.length : tab === "file" ? !recipeFile : text.trim().length < 20)} className="rounded bg-primary px-5 py-2.5 font-semibold text-white hover:bg-primary-pressed disabled:opacity-60">
-              {uploading ? `Uploading ${uploading}…` : busy ? "Importing…" : "Import"}
-            </button>
-            <a href="#/recipes/new" onClick={onClose} className="px-2 py-2.5 font-semibold text-subtle hover:underline">
-              Type it in instead
-            </a>
-          </div>
-        </form>
-
-        <section ref={progress} aria-label="Import progress" aria-live="polite">
-        {uploading ? (
-          <p role="status" className="mt-4 flex items-center gap-3 rounded-lg bg-pressed px-4 py-3">
-            <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-action border-t-transparent" aria-hidden />
-            Uploading {uploading}…
-          </p>
-        ) : job?.status === "done" && job.result?.choices && !job.result.chosen ? <PickList choices={job.result.choices} canImprove={ai.enhance} onAccept={(keep, next) => void pick(keep, next)} /> : <Status job={job} error={error} onTab={setTab} canPhoto={ai.photos} onRetry={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, {}).then(setJob)} onForce={() => job && void api<ImportJob>("POST", `/api/imports/${job.id}/retry`, { force: true }).then(setJob)} onClose={onClose} canReview={ai.enhance && then !== "none"} onBackground={toBackground} />}
-        </section>
+            <form onSubmit={submit} role="tabpanel" aria-labelledby={`tile-${tab}`} className="mt-4 flex flex-col gap-3 rounded-2xl bg-page p-4 sm:p-5">
+              {tab === "file" ? (
+                <>
+                  <label key="file-drop" className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed bg-container px-4 py-7 text-center ${recipeFile ? "border-action" : "border-strong hover:border-action"}`}>
+                    <Upload aria-hidden className="size-7 text-link" strokeWidth={1.8} />
+                    <span className="font-semibold">{recipeFile ? recipeFile.name : "Choose the export file"}</span>
+                    <span className="text-sm text-subtle">{recipeFile ? `${Math.max(1, Math.round(recipeFile.size / 1024))} KB · ${/\.pdf$/i.test(recipeFile.name) ? "read by your AI" : "ready to import"}` : "Paprika (.paprikarecipes) or PDF, from one recipe to a whole cookbook"}</span>
+                    <input key="recipe-file" type="file" accept=".paprikarecipes,.paprikarecipe,.pdf,application/pdf" className="sr-only" aria-label="Recipe file" onClick={(e) => (e.currentTarget.value = "")} onChange={(e) => setRecipeFile(e.target.files?.[0] ?? null)} />
+                  </label>
+                  <p className="text-sm text-subtle">
+                    A cookbook can hold lots of recipes: once it's read, you tick the ones you want. In Paprika: select the recipes, then File › Export, Paprika Recipe Format. Recipes you already have are skipped.
+                  </p>
+                </>
+              ) : tab === "photo" ? (
+                <>
+                  <label key="photo-drop" className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed bg-container px-4 py-7 text-center ${files.length ? "border-action" : "border-strong hover:border-action"}`}>
+                    <Camera aria-hidden className="size-7 text-link" strokeWidth={1.8} />
+                    <span className="font-semibold">{files.length ? `${files.length} ${files.some((f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name)) ? "file" : "photo"}${files.length === 1 ? "" : "s"} chosen` : "Take a photo or choose some"}</span>
+                    <span className="text-sm text-subtle">{files.length ? files.map((f) => f.name).join(", ") : "A cookbook page, a recipe card, even handwriting. Up to 4 photos of one recipe, in order."}</span>
+                    <input
+                      key="recipe-photos"
+                      type="file"
+                      onClick={(e) => (e.currentTarget.value = "")}
+                      accept="image/*,application/pdf"
+                      multiple
+                      className="sr-only"
+                      aria-label="Recipe photos"
+                      onChange={(e) => setFiles([...(e.target.files ?? [])].slice(0, 4))}
+                    />
+                  </label>
+                  <p className="text-sm text-subtle">Read by your AI service. If one of the photos shows the finished dish, it becomes the recipe's picture.</p>
+                </>
+              ) : tab === "link" ? (
+                <>
+                  <label htmlFor="import-url" className="text-sm font-semibold">
+                    Recipe page, blog post or video
+                  </label>
+                  {links.length > 0 && (
+                    <ul aria-label="Links to import" className="flex flex-col gap-2">
+                      {links.map((l, i) => (
+                        <li key={l + i} className="flex items-center gap-3 rounded-xl border border-line bg-container px-3 py-2">
+                          <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-pressed font-bold text-link">
+                            {hostOf(l).charAt(0).toUpperCase()}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block font-semibold">{hostOf(l)}</span>
+                            <span className="block truncate text-xs text-muted">{l}</span>
+                          </span>
+                          <button type="button" aria-label={`Remove ${hostOf(l)}`} onClick={() => setLinks(links.filter((_, j) => j !== i))} className="flex size-9 items-center justify-center rounded-lg text-muted hover:bg-pressed hover:text-ink">
+                            <X className="size-4" aria-hidden />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id="import-url"
+                      autoFocus
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      onPaste={(e) => {
+                        const found = allLinksIn(e.clipboardData.getData("text"));
+                        if (!found.length) return;
+                        e.preventDefault();
+                        // several at once (or added to a list): they go in the list; one goes in the box
+                        if (found.length > 1 || links.length) {
+                          setLinks([...links, ...(url.trim() ? [url.trim()] : []), ...found]);
+                          setUrl("");
+                        } else setUrl(found[0]);
+                      }}
+                      inputMode="url"
+                      placeholder={links.length ? "Paste another link…" : "https://www.seriouseats.com/…"}
+                      className="min-w-0 flex-1 rounded-xl border border-strong bg-container px-4 py-3 text-lg outline-none focus:border-action focus:ring-2 focus:ring-action/15"
+                    />
+                    <ImportButton busy={busy} ready={ready} uploading={uploading} label={allLinks.length > 1 ? `Import ${allLinks.length} recipes` : "Import"} />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {linkHost ? (
+                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-link">
+                        <Check className="size-4" strokeWidth={2.6} aria-hidden />
+                        Link to {linkHost}
+                      </span>
+                    ) : (
+                      <span className="text-sm text-subtle">Videos (TikTok, Instagram, YouTube) and pages without recipe data are read by your AI.</span>
+                    )}
+                    {links.length < 19 && (
+                      <button
+                        type="button"
+                        disabled={!linkHost}
+                        onClick={() => {
+                          setLinks([...links, url.trim()]);
+                          setUrl("");
+                        }}
+                        className="text-sm font-bold text-link hover:underline disabled:text-inactive disabled:no-underline"
+                      >
+                        + Add another link
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : tab === "text" ? (
+                <>
+                  <label htmlFor="import-text" className="text-sm font-semibold">
+                    The whole recipe: name, ingredients and steps
+                  </label>
+                  <textarea
+                    id="import-text"
+                    autoFocus
+                    rows={9}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    placeholder={"Grandma's Pancakes\nServes 4\n\nIngredients\n1 1/2 cups flour\n2 eggs\n\nInstructions\nWhisk everything.\nCook on a hot griddle."}
+                    className="w-full rounded-xl border border-strong bg-container px-4 py-3 text-sm leading-relaxed outline-none focus:border-action focus:ring-2 focus:ring-action/15"
+                  />
+                  {headed ? (
+                    <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-success-subtle px-3 py-1 text-sm font-semibold text-link">
+                      <Check className="size-4" strokeWidth={2.6} aria-hidden />
+                      Has Ingredients and Instructions headings, so no AI needed
+                    </span>
+                  ) : (
+                    <p className="text-sm text-subtle">With “Ingredients” and “Instructions” headings it's read straight away; anything else goes to your AI service.</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <label htmlFor="new-title" className="text-sm font-semibold">
+                    What's it called?
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input id="new-title" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} maxLength={300} placeholder="Grandma's Sunday Pot Roast" className="min-w-0 flex-1 rounded-xl border border-strong bg-container px-4 py-3 text-lg outline-none focus:border-action focus:ring-2 focus:ring-action/15" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        window.location.hash = `#/recipes/new${title.trim() ? `?title=${encodeURIComponent(title.trim())}` : ""}`;
+                      }}
+                      className="rounded-xl bg-primary px-6 py-3 font-semibold text-white hover:bg-primary-pressed"
+                    >
+                      Start typing
+                    </button>
+                  </div>
+                  <p className="text-sm text-subtle">Opens a blank recipe with this name. Add the ingredients, steps and a photo as you go.</p>
+                </>
+              )}
+              {tab !== "link" && tab !== "type" && (
+                <div className="flex justify-end">
+                  <ImportButton busy={busy} ready={ready} uploading={uploading} label="Import" />
+                </div>
+              )}
+              {error && (
+                <p role="alert" className="rounded-lg bg-error-subtle px-4 py-3 text-error">
+                  {error}
+                </p>
+              )}
+            </form>
+          </>
+        )}
       </div>
     </Popup>
+  );
+}
+
+function ImportButton({ busy, ready, uploading, label }: { busy: boolean; ready: boolean; uploading: string | null; label: string }) {
+  return (
+    <button type="submit" disabled={busy || !ready} className="flex items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-primary px-6 py-3 font-semibold text-white hover:bg-primary-pressed disabled:opacity-60">
+      {uploading ? `Uploading ${uploading}…` : busy ? "Importing…" : label}
+      {!busy && <ArrowRight className="size-4" strokeWidth={2.4} aria-hidden />}
+    </button>
+  );
+}
+
+// What's being imported, at the top of the window while it happens
+function Source({ job, tab, url, text, files, file }: { job: ImportJob | null; tab: Tab; url: string; text: string; files: File[]; file: File | null }) {
+  const kind = job?.kind ?? (tab === "file" ? "import-file" : tab === "photo" ? "import-photo" : tab === "text" ? "import-text" : "import-url");
+  const [label, value, Icon] =
+    kind === "import-url"
+      ? ["From a link", job?.source ?? url.trim(), Link2]
+      : kind === "import-text"
+        ? ["Pasted text", text.trim().split("\n")[0]?.slice(0, 120) || "Your recipe", ClipboardList]
+        : kind === "import-photo"
+          ? ["From your photos", files.map((f) => f.name).join(", ") || job?.source || "Photo", Camera]
+          : ["From a file", job?.source ?? file?.name ?? "File", FileText];
+  return (
+    <div className="flex items-center gap-3 rounded-xl bg-page px-4 py-3">
+      <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-pressed text-link">
+        <Icon className="size-5" strokeWidth={1.9} />
+      </span>
+      <span className="min-w-0">
+        <span className="block text-xs text-muted">{label}</span>
+        <span className="block truncate font-semibold">{value}</span>
+      </span>
+    </div>
   );
 }
 

@@ -64,7 +64,7 @@ describe("where the rows show", () => {
     });
     const u = userEvent.setup();
     render(<ImportDialog onClose={() => {}} />);
-    await u.click(screen.getByRole("tab", { name: "From a file" }));
+    await u.click(screen.getByRole("tab", { name: "File" }));
     await u.upload(screen.getByLabelText("Recipe file"), new File([new Uint8Array([80, 75, 3, 4])], "My Recipes.paprikarecipes"));
     await u.click(screen.getByRole("button", { name: "Import" }));
     const rows = within(await screen.findByRole("list", { name: "Recipes" }, { timeout: 4000 })).getAllByRole("listitem");
